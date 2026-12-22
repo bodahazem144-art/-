@@ -1,0 +1,6 @@
+{
+  "name": "CASHIER PRO",
+  "description": "نظام كاشير وإدارة مبيعات ومخزون وحسابات متكامل | Integrated POS, Inventory & Business Management System",
+  "requestFramePermissions": [],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}

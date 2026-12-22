@@ -1,0 +1,197 @@
+rules_version = '2';
+service cloud.firestore {
+  match /databases/{database}/documents {
+    // Global safety net: default deny
+    match /{document=**} {
+      allow read, write: if false;
+    }
+
+    function incoming() {
+      return request.resource.data;
+    }
+
+    function existing() {
+      return resource.data;
+    }
+
+    function isSignedIn() {
+      return request.auth != null;
+    }
+
+    function isVerifiedUser() {
+      return isSignedIn() && request.auth.token.email_verified == true;
+    }
+
+    function isValidId(id) {
+      return id is string && id.size() >= 1 && id.size() <= 128 && id.matches('^[a-zA-Z0-9_\\-]+$');
+    }
+
+    function isOwner(uid) {
+      return isSignedIn() && request.auth.uid == uid;
+    }
+
+    function isBusinessOwner(businessId) {
+      return isSignedIn()
+        && exists(/databases/$(database)/documents/businesses/$(businessId))
+        && get(/databases/$(database)/documents/businesses/$(businessId)).data.ownerId == request.auth.uid;
+    }
+
+    function isActiveMember(businessId) {
+      return isSignedIn()
+        && exists(/databases/$(database)/documents/businesses/$(businessId)/members/$(request.auth.uid))
+        && get(/databases/$(database)/documents/businesses/$(businessId)/members/$(request.auth.uid)).data.active == true;
+    }
+
+    function isValidUserProfile(data) {
+      return data.keys().hasAll(['uid', 'displayName', 'email', 'createdAt', 'updatedAt'])
+        && data.keys().hasOnly(['uid', 'displayName', 'email', 'phone', 'activeBusinessId', 'language', 'theme', 'createdAt', 'updatedAt'])
+        && data.uid is string && data.uid == request.auth.uid && isValidId(data.uid)
+        && data.displayName is string && data.displayName.size() >= 1 && data.displayName.size() <= 120
+        && data.email is string && data.email.size() >= 3 && data.email.size() <= 180
+        && (!('phone' in data) || (data.phone is string && data.phone.size() <= 40))
+        && (!('activeBusinessId' in data) || (data.activeBusinessId is string && data.activeBusinessId.size() <= 128))
+        && (!('language' in data) || (data.language in ['ar', 'en']))
+        && (!('theme' in data) || (data.theme in ['dark', 'light']))
+        && data.createdAt is timestamp
+        && data.updatedAt is timestamp;
+    }
+
+    function isValidBusiness(data) {
+      return data.keys().hasAll(['ownerId', 'name', 'currency', 'taxRate', 'createdAt', 'updatedAt'])
+        && data.keys().hasOnly(['ownerId', 'name', 'phone', 'address', 'currency', 'taxRate', 'taxEnabled', 'receiptFooter', 'paperWidth', 'subscriptionPlan', 'subscriptionStatus', 'createdAt', 'updatedAt'])
+        && data.ownerId is string && isValidId(data.ownerId)
+        && data.name is string && data.name.size() >= 1 && data.name.size() <= 140
+        && (!('phone' in data) || (data.phone is string && data.phone.size() <= 40))
+        && (!('address' in data) || (data.address is string && data.address.size() <= 240))
+        && data.currency is string && data.currency.size() >= 1 && data.currency.size() <= 12
+        && data.taxRate is number && data.taxRate >= 0 && data.taxRate <= 100
+        && (!('taxEnabled' in data) || data.taxEnabled is bool)
+        && (!('receiptFooter' in data) || (data.receiptFooter is string && data.receiptFooter.size() <= 240))
+        && (!('paperWidth' in data) || (data.paperWidth in ['58mm', '80mm', 'A4']))
+        && (!('subscriptionPlan' in data) || (data.subscriptionPlan in ['trial', 'monthly', 'yearly']))
+        && (!('subscriptionStatus' in data) || (data.subscriptionStatus in ['active', 'expired', 'trial']))
+        && data.createdAt is timestamp
+        && data.updatedAt is timestamp;
+    }
+
+    function isValidMember(data) {
+      return data.keys().hasAll(['uid', 'displayName', 'role', 'active', 'createdAt', 'updatedAt'])
+        && data.keys().hasOnly(['uid', 'displayName', 'role', 'permissions', 'active', 'createdAt', 'updatedAt'])
+        && data.uid is string && isValidId(data.uid)
+        && data.displayName is string && data.displayName.size() >= 1 && data.displayName.size() <= 120
+        && data.role in ['owner', 'manager', 'supervisor', 'cashier', 'accountant', 'inventory', 'custom']
+        && (!('permissions' in data) || (data.permissions is list && data.permissions.size() <= 40))
+        && data.active is bool
+        && data.createdAt is timestamp
+        && data.updatedAt is timestamp;
+    }
+
+    function isValidRecord(data, businessId) {
+      return data.keys().hasAll(['id', 'businessId', 'entityType', 'payload', 'createdBy', 'createdAt', 'updatedAt'])
+        && data.keys().hasOnly(['id', 'businessId', 'entityType', 'status', 'payload', 'createdBy', 'createdAt', 'updatedAt'])
+        && data.id is string && isValidId(data.id)
+        && data.businessId is string && data.businessId == businessId
+        && data.entityType is string && data.entityType.size() >= 1 && data.entityType.size() <= 48
+        && (!('status' in data) || (data.status is string && data.status.size() <= 40))
+        && data.payload is map
+        && data.createdBy is string && isValidId(data.createdBy)
+        && data.createdAt is timestamp
+        && data.updatedAt is timestamp;
+    }
+
+    // Private User Profiles (PII strictly isolated)
+    match /userProfiles/{uid} {
+      allow get: if isValidId(uid) && isOwner(uid);
+      allow list: if false;
+      allow create: if isVerifiedUser()
+        && isValidId(uid)
+        && isOwner(uid)
+        && isValidUserProfile(incoming())
+        && incoming().createdAt == request.time
+        && incoming().updatedAt == request.time;
+      allow update: if isVerifiedUser()
+        && isValidId(uid)
+        && isOwner(uid)
+        && isValidUserProfile(incoming())
+        && incoming().uid == existing().uid
+        && incoming().createdAt == existing().createdAt
+        && incoming().updatedAt == request.time
+        && incoming().diff(existing()).affectedKeys().hasOnly(['displayName', 'email', 'phone', 'activeBusinessId', 'language', 'theme', 'updatedAt']);
+      allow delete: if isVerifiedUser() && isValidId(uid) && isOwner(uid);
+    }
+
+    // Business tenant root
+    match /businesses/{businessId} {
+      allow get: if isValidId(businessId) && isSignedIn() && (existing().ownerId == request.auth.uid || isActiveMember(businessId));
+      allow list: if isSignedIn() && existing().ownerId == request.auth.uid;
+      allow create: if isVerifiedUser()
+        && isValidId(businessId)
+        && isValidBusiness(incoming())
+        && incoming().ownerId == request.auth.uid
+        && incoming().createdAt == request.time
+        && incoming().updatedAt == request.time;
+      allow update: if isVerifiedUser()
+        && isValidId(businessId)
+        && isValidBusiness(incoming())
+        && existing().ownerId == request.auth.uid
+        && incoming().ownerId == existing().ownerId
+        && incoming().createdAt == existing().createdAt
+        && incoming().updatedAt == request.time
+        && incoming().diff(existing()).affectedKeys().hasOnly(['name', 'phone', 'address', 'currency', 'taxRate', 'taxEnabled', 'receiptFooter', 'paperWidth', 'subscriptionPlan', 'subscriptionStatus', 'updatedAt']);
+      allow delete: if isVerifiedUser() && isValidId(businessId) && existing().ownerId == request.auth.uid;
+
+      // Business Members (RBAC source of truth)
+      match /members/{memberUid} {
+        allow get: if isValidId(businessId) && isValidId(memberUid) && isSignedIn() && (request.auth.uid == memberUid || isBusinessOwner(businessId));
+        allow list: if isSignedIn() && isBusinessOwner(businessId);
+        allow create: if isVerifiedUser()
+          && isValidId(businessId)
+          && isValidId(memberUid)
+          && isValidMember(incoming())
+          && incoming().uid == memberUid
+          && isBusinessOwner(businessId)
+          && incoming().createdAt == request.time
+          && incoming().updatedAt == request.time;
+        allow update: if isVerifiedUser()
+          && isValidId(businessId)
+          && isValidId(memberUid)
+          && isValidMember(incoming())
+          && isBusinessOwner(businessId)
+          && incoming().uid == existing().uid
+          && incoming().createdAt == existing().createdAt
+          && incoming().updatedAt == request.time
+          && incoming().diff(existing()).affectedKeys().hasOnly(['displayName', 'role', 'permissions', 'active', 'updatedAt']);
+        allow delete: if isVerifiedUser() && isValidId(businessId) && isValidId(memberUid) && isBusinessOwner(businessId);
+      }
+
+      // Operational tenant records (strictly scoped by businessId)
+      match /records/{recordId} {
+        allow get: if isValidId(businessId) && isValidId(recordId) && isSignedIn() && (isBusinessOwner(businessId) || isActiveMember(businessId));
+        allow list: if isSignedIn() && existing().businessId == businessId && (isBusinessOwner(businessId) || isActiveMember(businessId));
+        allow create: if isVerifiedUser()
+          && isValidId(businessId)
+          && isValidId(recordId)
+          && isValidRecord(incoming(), businessId)
+          && incoming().id == recordId
+          && incoming().createdBy == request.auth.uid
+          && incoming().createdAt == request.time
+          && incoming().updatedAt == request.time
+          && (isBusinessOwner(businessId) || isActiveMember(businessId));
+        allow update: if isVerifiedUser()
+          && isValidId(businessId)
+          && isValidId(recordId)
+          && isValidRecord(incoming(), businessId)
+          && incoming().id == existing().id
+          && incoming().businessId == existing().businessId
+          && incoming().entityType == existing().entityType
+          && incoming().createdBy == existing().createdBy
+          && incoming().createdAt == existing().createdAt
+          && incoming().updatedAt == request.time
+          && (existing().status != 'voided' || isBusinessOwner(businessId))
+          && incoming().diff(existing()).affectedKeys().hasOnly(['status', 'payload', 'updatedAt'])
+          && (isBusinessOwner(businessId) || isActiveMember(businessId));
+        allow delete: if isVerifiedUser() && isValidId(businessId) && isValidId(recordId) && isBusinessOwner(businessId);
+      }
+    }
+  }
+}
